@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Stores user information, role, and global stats.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Unique Firebase Auth ID" },
+        "displayName": { "type": "string", "description": "User's full name" },
+        "email": { "type": "string", "format": "email", "description": "User's email address" },
+        "photoURL": { "type": "string", "format": "uri", "description": "Profile picture URL" },
+        "role": { "type": "string", "enum": ["student", "admin"], "description": "User's role" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Account creation date" },
+        "lastLogin": { "type": "string", "format": "date-time", "description": "Last login timestamp" }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "CourseProgress": {
+      "title": "Course Progress",
+      "description": "Tracks user progress in a specific course.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Reference to the user" },
+        "courseId": { "type": "string", "description": "ID of the course" },
+        "completedModules": { "type": "array", "items": { "type": "string" }, "description": "List of completed module IDs" },
+        "lastAccessed": { "type": "string", "format": "date-time", "description": "Last time the course was accessed" }
+      },
+      "required": ["userId", "courseId"]
+    },
+    "MockInterview": {
+      "title": "Mock Interview Result",
+      "description": "Stores results and feedback from an AI mock interview.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Reference to the user" },
+        "type": { "type": "string", "enum": ["technical", "behavioral", "system-design"], "description": "Type of interview" },
+        "date": { "type": "string", "format": "date-time", "description": "Interview timestamp" },
+        "scores": {
+          "type": "object",
+          "properties": {
+            "confidence": { "type": "number" },
+            "clarity": { "type": "number" },
+            "grammar": { "type": "number" },
+            "technical": { "type": "number" }
+          }
+        },
+        "feedback": { "type": "array", "items": { "type": "string" }, "description": "AI-generated suggestions" }
+      },
+      "required": ["userId", "type", "date", "scores"]
+    },
+    "Doubt": {
+      "title": "User Doubt",
+      "description": "Stores a user's question and the AI's response.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Reference to the user" },
+        "question": { "type": "string", "description": "The user's doubt" },
+        "answer": { "type": "string", "description": "AI-generated response" },
+        "timestamp": { "type": "string", "format": "date-time", "description": "When the doubt was raised" }
+      },
+      "required": ["userId", "question", "answer", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile documents."
+    },
+    "/progress/{progressId}": {
+      "schema": "CourseProgress",
+      "description": "Course progress tracking."
+    },
+    "/interviews/{interviewId}": {
+      "schema": "MockInterview",
+      "description": "Mock interview history."
+    },
+    "/doubts/{doubtId}": {
+      "schema": "Doubt",
+      "description": "History of doubts and AI responses."
+    }
+  }
+}

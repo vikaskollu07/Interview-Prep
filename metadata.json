@@ -1,0 +1,6 @@
+{
+  "name": "PrepAI - AI Interview & Learning Platform",
+  "description": "A comprehensive 3D AI-powered platform for course learning, real-world project building with a live code editor, and mock interviews with real-time feedback.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
