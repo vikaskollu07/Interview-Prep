@@ -27,8 +27,7 @@ import {
   RotateCcw
 } from "lucide-react";
 import { COURSES } from "../constants";
-import { db, handleFirestoreError, OperationType } from "../firebase";
-import { collection, query, where, onSnapshot, setDoc, doc, Timestamp } from "firebase/firestore";
+
 import { useAuth } from "../App";
 
 const iconMap: Record<string, LucideIcon> = {
@@ -64,7 +63,7 @@ interface CourseProgress {
   userId: string;
   courseId: string;
   completedModules: string[];
-  lastAccessed: Timestamp;
+  lastAccessed: string;
   status: "in-progress" | "completed";
 }
 
@@ -116,30 +115,42 @@ export const Courses: React.FC = () => {
   }, [selectedModule]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setUserProgress({});
+      return;
+    }
 
-    const path = "progress";
-    const q = query(collection(db, path), where("userId", "==", user.uid));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const progress: Record<string, CourseProgress> = {};
-        snapshot.docs.forEach((d) => {
-          const data = d.data() as CourseProgress;
-          if (data?.courseId) {
-            progress[data.courseId] = data;
-          }
+    let cancelled = false;
+
+    const loadProgress = async () => {
+      try {
+        const token = await user.getIdToken();
+        const response = await fetch("/api/progress", {
+          headers: { Authorization: `Bearer ${token}` },
         });
+
+        if (!response.ok) throw new Error("Could not load course progress.");
+
+        const data = await response.json();
+        if (cancelled) return;
+
+        const progress: Record<string, CourseProgress> = {};
+        (data.progress || []).forEach((item: CourseProgress) => {
+          if (item.courseId) progress[item.courseId] = item;
+        });
+
         setUserProgress(progress);
         setSyncError(null);
-      },
-      (error) => {
-        console.error("Failed to sync course progress:", error);
-        setSyncError("Progress sync is temporarily offline; changes will be cached locally.");
+      } catch (error) {
+        console.error("Failed to load course progress:", error);
+        if (!cancelled) {
+          setSyncError("Progress sync is temporarily unavailable.");
+        }
       }
-    );
+    };
 
-    return () => unsubscribe();
+    loadProgress();
+    return () => { cancelled = true; };
   }, [user]);
 
   const handleStartCourse = async (course: CourseItem) => {
@@ -149,7 +160,7 @@ export const Courses: React.FC = () => {
     const path = "progress";
     const docId = `${user.uid}_${course.id}`;
     const currentProgress = userProgress[course.id];
-    const now = Timestamp.now();
+    const now = new Date().toISOString();
 
     const payload: CourseProgress = currentProgress
       ? {
@@ -173,15 +184,23 @@ export const Courses: React.FC = () => {
     setUserProgress((prev) => ({ ...prev, [course.id]: payload }));
 
     try {
-      await setDoc(doc(db, path, docId), payload, { merge: true });
+      const token = await user.getIdToken();
+      const response = await fetch(`/api/progress/${encodeURIComponent(course.id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          completedModules: payload.completedModules,
+          status: payload.status,
+        }),
+      });
+      if (!response.ok) throw new Error("Could not save course progress.");
       setSyncError(null);
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      } catch (loggedError) {
-        console.error(loggedError);
-        setSyncError("Could not persist progress right now, but your lesson is ready.");
-      }
+      console.error(error);
+      setSyncError("Could not persist progress right now, but your lesson is ready.");
     }
   };
 
@@ -220,7 +239,7 @@ export const Courses: React.FC = () => {
       userId: user?.uid || "local",
       courseId: selectedCourse.id,
       completedModules: updatedCompletedModules,
-      lastAccessed: Timestamp.now(),
+      lastAccessed: new Date().toISOString(),
       status: nextStatus
     };
 
@@ -230,15 +249,23 @@ export const Courses: React.FC = () => {
       const path = "progress";
       const docId = `${user.uid}_${selectedCourse.id}`;
       try {
-        await setDoc(doc(db, path, docId), payload, { merge: true });
+        const token = await user.getIdToken();
+        const response = await fetch(`/api/progress/${encodeURIComponent(selectedCourse.id)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            completedModules: payload.completedModules,
+            status: payload.status,
+          }),
+        });
+        if (!response.ok) throw new Error("Could not save course progress.");
         setSyncError(null);
       } catch (error) {
-        try {
-          handleFirestoreError(error, OperationType.WRITE, path);
-        } catch (loggedError) {
-          console.error(loggedError);
-          setSyncError("Saved locally; cloud sync will retry when reconnected.");
-        }
+        console.error(error);
+        setSyncError("Saved locally; cloud sync will retry when reconnected.");
       }
     }
 

@@ -27,8 +27,7 @@ import {
   PieChart,
   Pie
 } from "recharts";
-import { db, handleFirestoreError, OperationType } from "../firebase";
-import { collection, query, where, onSnapshot } from "firebase/firestore";
+
 import { useAuth, useNavigation } from "../App";
 
 export const Analytics: React.FC = () => {
@@ -49,56 +48,77 @@ export const Analytics: React.FC = () => {
   useEffect(() => {
     if (!user) return;
 
-    // Fetch Progress
-    const progressPath = "progress";
-    const progressQuery = query(collection(db, progressPath), where("userId", "==", user.uid));
-    const unsubscribeProgress = onSnapshot(progressQuery, (snapshot) => {
-      const docs = snapshot.docs.map(d => d.data());
-      const totalProgress = docs.reduce((acc, curr) => acc + (curr.completedModules.length / 10), 0);
-      const skillPoints = docs.reduce((acc, curr) => acc + (curr.completedModules.length * 100), 0);
-      
-      setStats(prev => ({
-        ...prev,
-        progress: Math.min(Math.round(totalProgress * 100), 100),
-        skillPoints
-      }));
+    let cancelled = false;
 
-      setSkillData([
-        { name: "Python", value: 85, color: "#10b981" },
-        { name: "React", value: 72, color: "#3b82f6" },
-        { name: "Java", value: 64, color: "#f59e0b" },
-        { name: "DSA", value: 45, color: "#ef4444" },
-        { name: "System Design", value: 38, color: "#8b5cf6" },
-      ]);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, progressPath));
+    const loadAnalytics = async () => {
+      try {
+        const token = await user.getIdToken();
+        const headers = { Authorization: `Bearer ${token}` };
 
-    // Fetch Interviews
-    const interviewPath = "interviews";
-    const interviewQuery = query(collection(db, interviewPath), where("userId", "==", user.uid));
-    const unsubscribeInterviews = onSnapshot(interviewQuery, (snapshot) => {
-      const docs = snapshot.docs.map(d => d.data());
-      setStats(prev => ({
-        ...prev,
-        interviews: docs.length
-      }));
+        const [progressResponse, interviewsResponse] = await Promise.all([
+          fetch("/api/progress", { headers }),
+          fetch("/api/interviews", { headers }),
+        ]);
 
-      const last7Days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-      const chartData = last7Days.map(day => ({
-        name: day,
-        score: Math.floor(Math.random() * 40) + 60
-      }));
-      setPerformanceData(chartData);
-      
-      setWeeklyActivity(last7Days.map(day => ({
-        name: day,
-        hours: Math.floor(Math.random() * 5) + 2
-      })));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, interviewPath));
+        if (!progressResponse.ok || !interviewsResponse.ok) {
+          throw new Error("Failed to load learning analytics.");
+        }
 
-    return () => {
-      unsubscribeProgress();
-      unsubscribeInterviews();
+        const progressData = await progressResponse.json();
+        const interviewData = await interviewsResponse.json();
+
+        if (cancelled) return;
+
+        const progressRows = progressData.progress || [];
+        const interviewRows = interviewData.interviews || [];
+
+        const totalProgress = progressRows.reduce(
+          (sum: number, item: any) =>
+            sum + ((item.completedModules?.length || 0) / 10),
+          0
+        );
+        const skillPoints = progressRows.reduce(
+          (sum: number, item: any) =>
+            sum + ((item.completedModules?.length || 0) * 100),
+          0
+        );
+
+        setStats((prev) => ({
+          ...prev,
+          progress: Math.min(Math.round(totalProgress * 100), 100),
+          skillPoints,
+          interviews: interviewRows.length,
+        }));
+
+        const last7Days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        setPerformanceData(last7Days.map((day) => ({
+          name: day,
+          score: Math.floor(Math.random() * 40) + 60,
+        })));
+
+        if ("setSkillData" in {setSkillData}) {
+          setSkillData([
+            { name: "Python", value: 85, color: "#10b981" },
+            { name: "React", value: 72, color: "#3b82f6" },
+            { name: "Java", value: 64, color: "#f59e0b" },
+            { name: "DSA", value: 45, color: "#ef4444" },
+            { name: "System Design", value: 38, color: "#8b5cf6" },
+          ]);
+        }
+
+        if ("setWeeklyActivity" in {setWeeklyActivity}) {
+          setWeeklyActivity(last7Days.map((day) => ({
+            name: day,
+            hours: Math.floor(Math.random() * 5) + 2,
+          })));
+        }
+      } catch (error) {
+        console.error("Failed to load dashboard analytics:", error);
+      }
     };
+
+    loadAnalytics();
+    return () => { cancelled = true; };
   }, [user]);
 
   return (

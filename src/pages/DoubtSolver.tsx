@@ -20,17 +20,7 @@ import {
   Layers,
   Zap,
 } from "lucide-react";
-import { db } from "../firebase";
-import {
-  collection,
-  addDoc,
-  onSnapshot,
-  query,
-  where,
-  Timestamp,
-  getDocs,
-  writeBatch,
-} from "firebase/firestore";
+
 import { useAuth } from "../App";
 import { solveDoubtStream } from "../services/geminiService";
 
@@ -151,48 +141,71 @@ export const DoubtSolver: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
 
+  
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setMessages([WELCOME_MESSAGE]);
+      return;
+    }
 
-    const path = "doubts";
-    // Query only on userId (single-field index) and sort client-side to avoid missing composite index errors
-    const q = query(collection(db, path), where("userId", "==", user.uid));
+    let cancelled = false;
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const sortedDocs = [...snapshot.docs].sort((a, b) => {
-          const tA = a.data().timestamp?.toMillis?.() ?? 0;
-          const tB = b.data().timestamp?.toMillis?.() ?? 0;
-          return tA - tB;
+    const loadDoubts = async () => {
+      try {
+        const token = await user.getIdToken();
+
+        const response = await fetch("/api/doubts", {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         });
 
+        if (!response.ok) {
+          throw new Error("Failed to load doubt history.");
+        }
+
+        const data = await response.json();
+
+        if (cancelled) return;
+
         const msgs: Message[] = [];
-        sortedDocs.forEach((docSnap) => {
-          const data = docSnap.data();
-          const ts = data.timestamp?.toDate?.() ?? new Date();
+
+        data.doubts.forEach((doubt: {
+          id: number;
+          question: string;
+          answer: string;
+          created_at: string;
+        }) => {
+          const timestamp = new Date(doubt.created_at);
+
           msgs.push({
-            id: `${docSnap.id}_user`,
+            id: `${doubt.id}_user`,
             role: "user",
-            text: data.question || "",
-            timestamp: ts,
+            text: doubt.question || "",
+            timestamp,
           });
+
           msgs.push({
-            id: `${docSnap.id}_ai`,
+            id: `${doubt.id}_ai`,
             role: "ai",
-            text: data.answer || "",
-            timestamp: ts,
+            text: doubt.answer || "",
+            timestamp,
           });
         });
 
         setMessages(msgs.length === 0 ? [WELCOME_MESSAGE] : msgs);
-      },
-      (error) => {
-        console.warn("Firestore doubt sync paused; falling back to session chat:", error);
+      } catch (error) {
+        if (!cancelled) {
+          console.warn("PostgreSQL doubt history could not be loaded:", error);
+        }
       }
-    );
+    };
 
-    return () => unsubscribe();
+    void loadDoubts();
+
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   const sendQuestion = async (rawQuestion: string, rawCode: string) => {
@@ -278,18 +291,29 @@ export const DoubtSolver: React.FC = () => {
         ];
       });
 
+      
       if (user) {
         try {
-          // Respect firestore.rules question size limit (< 2000 chars) without blocking long code doubts
+          const token = await user.getIdToken();
           const persistedQuestion = displayUserText.slice(0, 1950);
-          await addDoc(collection(db, "doubts"), {
-            userId: user.uid,
-            question: persistedQuestion,
-            answer: finalAnswer,
-            timestamp: Timestamp.now(),
+
+          const response = await fetch("/api/doubts", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              question: persistedQuestion,
+              answer: finalAnswer,
+            }),
           });
+
+          if (!response.ok) {
+            throw new Error("PostgreSQL could not save this doubt.");
+          }
         } catch (persistErr) {
-          console.warn("Saved answer in session; Firestore persistence skipped:", persistErr);
+          console.warn("Answer available in session; PostgreSQL save skipped:", persistErr);
         }
       }
     } catch (error) {
@@ -334,20 +358,28 @@ export const DoubtSolver: React.FC = () => {
     }
   };
 
+  
   const clearHistory = async () => {
     setErrorBanner(null);
     setMessages([WELCOME_MESSAGE]);
+
     if (!user) return;
+
     try {
-      const q = query(collection(db, "doubts"), where("userId", "==", user.uid));
-      const snapshot = await getDocs(q);
-      if (!snapshot.empty) {
-        const batch = writeBatch(db);
-        snapshot.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+      const token = await user.getIdToken();
+
+      const response = await fetch("/api/doubts", {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to clear PostgreSQL doubt history.");
       }
     } catch (error) {
-      console.warn("Cleared local session; Firestore delete skipped:", error);
+      console.warn("Could not clear PostgreSQL doubt history:", error);
     }
   };
 

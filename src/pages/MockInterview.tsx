@@ -27,8 +27,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
-import { db, handleFirestoreError, OperationType } from "../firebase";
-import { collection, addDoc, getDocs, deleteDoc, doc, query, where, limit, Timestamp } from "firebase/firestore";
+
 import { useAuth } from "../App";
 import {
   requestInterviewTurn,
@@ -297,52 +296,39 @@ export const MockInterview: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isAiThinking]);
 
-  // Load bounded past interviews once per signed-in user
+  // Load past interviews from PostgreSQL
   const fetchPastInterviews = useCallback(async () => {
     if (!user) return;
     setHistoryLoading(true);
-    const path = "interviews";
+
     try {
-      const q = query(collection(db, path), where("userId", "==", user.uid), limit(20));
-      const snap = await getDocs(q);
-      const rows: PastInterviewRecord[] = snap.docs
-        .map((d) => {
-          const data = d.data() as {
-            type?: string;
-            score?: number;
-            timestamp?: Timestamp;
-            feedback?: FeedbackReport;
-          };
-          const tsMs =
-            data.timestamp && typeof data.timestamp.toMillis === "function"
-              ? data.timestamp.toMillis()
-              : Date.now();
-          const fb = data.feedback || {
-            confidence: 0,
-            clarity: 0,
-            grammar: 0,
-            technical: 0,
-            suggestions: [],
-          };
-          return {
-            id: d.id,
-            type: typeof data.type === "string" ? data.type : "Technical Interview",
-            score: typeof data.score === "number" ? Math.round(data.score) : 0,
-            timestampMs: tsMs,
-            feedback: {
-              ...fb,
-              suggestions: Array.isArray(fb.suggestions) ? fb.suggestions : [],
-            },
-          };
-        })
-        .sort((a, b) => b.timestampMs - a.timestampMs);
+      const token = await user.getIdToken();
+      const response = await fetch("/api/interviews", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error("Could not load interview history.");
+
+      const data = await response.json();
+      const rows: PastInterviewRecord[] = (data.interviews || []).map((item: any) => {
+        const fb = item.feedback || {};
+        return {
+          id: String(item.id),
+          type: typeof item.type === "string" ? item.type : "Technical Interview",
+          score: typeof item.score === "number" ? Math.round(item.score) : 0,
+          timestampMs: Number(item.timestampMs) || Date.now(),
+          feedback: {
+            confidence: Number(fb.confidence) || 0,
+            clarity: Number(fb.clarity) || 0,
+            grammar: Number(fb.grammar) || 0,
+            technical: Number(fb.technical) || 0,
+            ...fb,
+            suggestions: Array.isArray(fb.suggestions) ? fb.suggestions : [],
+          },
+        };
+      });
       setHistoryItems(rows);
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch {
-        // Non-blocking: still allow interviewing even if history query fails
-      }
+      console.error("Failed to load interview history:", error);
     } finally {
       setHistoryLoading(false);
     }
@@ -355,16 +341,20 @@ export const MockInterview: React.FC = () => {
   const handleDeleteHistory = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setDeletingId(id);
-    const path = `interviews/${id}`;
     try {
-      await deleteDoc(doc(db, "interviews", id));
+      const token = await user?.getIdToken();
+      if (!token) throw new Error("Please sign in again.");
+
+      const response = await fetch(`/api/interviews/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error("Could not delete interview history.");
+
       setHistoryItems((prev) => prev.filter((item) => item.id !== id));
     } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.DELETE, path);
-      } catch {
-        setSessionError("Could not delete this interview record. Please try again.");
-      }
+      console.error(error);
+      setSessionError("Could not delete this interview record. Please try again.");
     } finally {
       setDeletingId(null);
     }
@@ -653,30 +643,27 @@ export const MockInterview: React.FC = () => {
       if (user) {
         const path = "interviews";
         try {
-          const ts = Timestamp.now();
-          const docRef = await addDoc(collection(db, path), {
-            userId: user.uid,
-            type: selectedTrack,
-            score: overallScore,
-            feedback: report,
-            timestamp: ts,
-          });
-          setHistoryItems((prev) => [
-            {
-              id: docRef.id,
+          const token = await user.getIdToken();
+          const response = await fetch("/api/interviews", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
               type: selectedTrack,
               score: overallScore,
-              timestampMs: ts.toMillis(),
               feedback: report,
-            },
-            ...prev,
-          ]);
+            }),
+          });
+
+          if (!response.ok) throw new Error("Could not save interview scorecard.");
+
+          const data = await response.json();
+          setHistoryItems((prev) => [data.interview, ...prev]);
         } catch (error) {
-          try {
-            handleFirestoreError(error, OperationType.CREATE, path);
-          } catch {
-            setSaveWarning("Your scorecard is ready below, though saving to your history failed.");
-          }
+          console.error(error);
+          setSaveWarning("Your scorecard is ready below, though saving to your history failed.");
         }
       }
 

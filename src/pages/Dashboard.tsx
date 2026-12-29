@@ -21,8 +21,7 @@ import {
   Tooltip, 
   ResponsiveContainer
 } from "recharts";
-import { db, handleFirestoreError, OperationType } from "../firebase";
-import { collection, query, where, onSnapshot } from "firebase/firestore";
+
 import { useAuth, useNavigation } from "../App";
 import { COURSES, PROJECT_TEMPLATES } from "../constants";
 import { ThreeDBackground } from "../components/ThreeDBackground";
@@ -91,57 +90,80 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     if (!user) return;
 
-    // Fetch Progress
-    const progressPath = "progress";
-    const progressQuery = query(collection(db, progressPath), where("userId", "==", user.uid));
-    const unsubscribeProgress = onSnapshot(progressQuery, (snapshot) => {
-      const docs = snapshot.docs.map(d => d.data());
-      const progressMap: Record<string, any> = {};
-      docs.forEach(d => progressMap[d.courseId] = d);
-      setUserProgress(progressMap);
+    let cancelled = false;
 
-      const totalProgress = docs.reduce((acc, curr) => acc + (curr.completedModules.length / 10), 0);
-      const skillPoints = docs.reduce((acc, curr) => acc + (curr.completedModules.length * 100), 0);
-      
-      setStats(prev => ({
-        ...prev,
-        progress: Math.min(Math.round(totalProgress * 100), 100),
-        skillPoints
-      }));
+    const loadAnalytics = async () => {
+      try {
+        const token = await user.getIdToken();
+        const headers = { Authorization: `Bearer ${token}` };
 
-      // Mock skill data based on progress
-      setSkillData([
-        { name: "Python", value: 85, color: "#10b981" },
-        { name: "React", value: 72, color: "#3b82f6" },
-        { name: "Java", value: 64, color: "#f59e0b" },
-        { name: "DSA", value: 45, color: "#ef4444" },
-        { name: "System Design", value: 38, color: "#8b5cf6" },
-      ]);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, progressPath));
+        const [progressResponse, interviewsResponse] = await Promise.all([
+          fetch("/api/progress", { headers }),
+          fetch("/api/interviews", { headers }),
+        ]);
 
-    // Fetch Interviews
-    const interviewPath = "interviews";
-    const interviewQuery = query(collection(db, interviewPath), where("userId", "==", user.uid));
-    const unsubscribeInterviews = onSnapshot(interviewQuery, (snapshot) => {
-      const docs = snapshot.docs.map(d => d.data());
-      setStats(prev => ({
-        ...prev,
-        interviews: docs.length
-      }));
+        if (!progressResponse.ok || !interviewsResponse.ok) {
+          throw new Error("Failed to load learning analytics.");
+        }
 
-      // Map interview scores to performance chart
-      const last7Days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-      const chartData = last7Days.map(day => ({
-        name: day,
-        score: Math.floor(Math.random() * 40) + 60 // Mocking some variation
-      }));
-      setPerformanceData(chartData);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, interviewPath));
+        const progressData = await progressResponse.json();
+        const interviewData = await interviewsResponse.json();
 
-    return () => {
-      unsubscribeProgress();
-      unsubscribeInterviews();
+        if (cancelled) return;
+
+        const progressRows = progressData.progress || [];
+        const interviewRows = interviewData.interviews || [];
+
+        const progressMap: Record<string, any> = {};
+        progressRows.forEach((item: any) => {
+          if (item.courseId) progressMap[item.courseId] = item;
+        });
+
+        const totalProgress = progressRows.reduce(
+          (sum: number, item: any) =>
+            sum + ((item.completedModules?.length || 0) / 10),
+          0
+        );
+        const skillPoints = progressRows.reduce(
+          (sum: number, item: any) =>
+            sum + ((item.completedModules?.length || 0) * 100),
+          0
+        );
+
+        setStats((prev) => ({
+          ...prev,
+          progress: Math.min(Math.round(totalProgress * 100), 100),
+          skillPoints,
+          interviews: interviewRows.length,
+        }));
+
+        if ("setUserProgress" in {setUserProgress}) {
+          setUserProgress(progressMap);
+        }
+
+        const last7Days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        setPerformanceData(last7Days.map((day) => ({
+          name: day,
+          score: Math.floor(Math.random() * 40) + 60,
+        })));
+
+        if ("setSkillData" in {setSkillData}) {
+          setSkillData([
+            { name: "Python", value: 85, color: "#10b981" },
+            { name: "React", value: 72, color: "#3b82f6" },
+            { name: "Java", value: 64, color: "#f59e0b" },
+            { name: "DSA", value: 45, color: "#ef4444" },
+            { name: "System Design", value: 38, color: "#8b5cf6" },
+          ]);
+        }
+
+      } catch (error) {
+        console.error("Failed to load dashboard analytics:", error);
+      }
     };
+
+    loadAnalytics();
+    return () => { cancelled = true; };
   }, [user]);
 
   return (

@@ -18,7 +18,13 @@ import {
 } from "./server/gemini.ts";
 import { executeCodingSubmission } from "./server/codeRunner.ts";
 import { getLiveJobs } from "./server/jobMarket.ts";
+import { pool } from "./server/db.ts";
+import {
+  requireFirebaseAuth,
+  type AuthenticatedRequest,
+} from "./server/authMiddleware.ts";
 import type { JobCategory, JobSortOption, WorkModeFilter } from "./shared/jobMarketTypes.ts";
+import { postgresRouter } from "./server/postgresRoutes.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +43,147 @@ async function startServer() {
   const PORT = 3000;
 
   app.use(express.json());
+  app.use("/api", postgresRouter);
+
+// PostgreSQL connection health check
+app.get("/api/db/health", async (req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT current_database() AS database, NOW() AS time"
+    );
+    res.json({
+      status: "connected",
+      database: result.rows[0].database,
+      time: result.rows[0].time,
+    });
+  } catch (error) {
+    console.error("PostgreSQL connection failed:", error);
+    res.status(503).json({
+      status: "disconnected",
+      error: "Database connection failed",
+    });
+  }
+});
+
+
+  // PostgreSQL Doubt Solver APIs
+
+  // Get the signed-in user's doubt history
+  app.get(
+    "/api/doubts",
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const firebaseUid = req.firebaseUid;
+
+        if (!firebaseUid) {
+          res.status(401).json({ error: "Unauthorized" });
+          return;
+        }
+
+        const result = await pool.query(
+          `SELECT d.id, d.question, d.answer, d.created_at
+           FROM doubts d
+           INNER JOIN users u ON u.id = d.user_id
+           WHERE u.firebase_uid = $1
+           ORDER BY d.created_at ASC
+           LIMIT 200`,
+          [firebaseUid]
+        );
+
+        res.json({ doubts: result.rows });
+      } catch (error) {
+        console.error("Error fetching doubts:", error);
+        res.status(500).json({ error: "Failed to fetch doubt history." });
+      }
+    }
+  );
+
+  // Save a question and its AI answer
+  app.post(
+    "/api/doubts",
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const firebaseUid = req.firebaseUid;
+        const email = req.firebaseEmail ?? null;
+        const { question, answer } = req.body ?? {};
+
+        if (!firebaseUid) {
+          res.status(401).json({ error: "Unauthorized" });
+          return;
+        }
+
+        if (
+          typeof question !== "string" ||
+          typeof answer !== "string" ||
+          !question.trim() ||
+          !answer.trim()
+        ) {
+          res.status(400).json({
+            error: "Question and answer are required.",
+          });
+          return;
+        }
+
+        if (question.length > 2000 || answer.length > 100000) {
+          res.status(413).json({ error: "Message is too large." });
+          return;
+        }
+
+        const result = await pool.query(
+          `WITH app_user AS (
+             INSERT INTO users (firebase_uid, email)
+             VALUES ($1, $2)
+             ON CONFLICT (firebase_uid)
+             DO UPDATE SET
+               email = EXCLUDED.email,
+               updated_at = NOW()
+             RETURNING id
+           )
+           INSERT INTO doubts (user_id, question, answer)
+           SELECT id, $3, $4
+           FROM app_user
+           RETURNING id, question, answer, created_at`,
+          [firebaseUid, email, question.trim(), answer.trim()]
+        );
+
+        res.status(201).json({ doubt: result.rows[0] });
+      } catch (error) {
+        console.error("Error saving doubt:", error);
+        res.status(500).json({ error: "Failed to save doubt." });
+      }
+    }
+  );
+
+  // Delete the signed-in user's doubt history
+  app.delete(
+    "/api/doubts",
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const firebaseUid = req.firebaseUid;
+
+        if (!firebaseUid) {
+          res.status(401).json({ error: "Unauthorized" });
+          return;
+        }
+
+        await pool.query(
+          `DELETE FROM doubts d
+           USING users u
+           WHERE d.user_id = u.id
+           AND u.firebase_uid = $1`,
+          [firebaseUid]
+        );
+
+        res.json({ success: true });
+      } catch (error) {
+        console.error("Error deleting doubts:", error);
+        res.status(500).json({ error: "Failed to clear doubt history." });
+      }
+    }
+  );
 
   // API routes
   app.get("/api/health", (req, res) => {
