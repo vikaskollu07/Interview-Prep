@@ -1,6 +1,15 @@
+
 import { initializeApp, cert, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import serviceAccount from "../secrets/firebase-service-account.json" with { type: "json" };
+import { readFileSync } from "node:fs";
+
+const serviceAccountPath =
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
+  "./secrets/firebase-service-account.json";
+
+const serviceAccount = JSON.parse(
+  readFileSync(serviceAccountPath, "utf8")
+);
 
 const firebaseAdminApp =
   getApps().length > 0
